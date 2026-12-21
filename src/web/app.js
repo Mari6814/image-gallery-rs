@@ -18,6 +18,11 @@ const els = {
   bulkCount: $('#bulk-count'),
   bulkTagForm: $('#bulk-tag-form'),
   bulkTagInput: $('#bulk-tag-input'),
+  bulkTagHints: $('#bulk-tag-hints'),
+  preview: $('#preview'),
+  previewImage: $('#preview-image'),
+  previewName: $('#preview-name'),
+  previewPath: $('#preview-path'),
   bulkClear: $('#bulk-clear'),
   bulkDone: $('#bulk-done'),
   viewport: $('#viewport'),
@@ -61,9 +66,14 @@ const state = {
   statusKey: '',
   selectMode: false,
   selected: new Set(),
+  anchor: -1,
   allTags: new Set(),
   hintSuggestions: [],
   hintIndex: -1,
+  bulkHintSuggestions: [],
+  bulkHintIndex: -1,
+  press: null,
+  suppressClick: false,
   layout: { columns: 1, gap: 10, pad: 12, tileWidth: 180, rowStride: 190 },
   view: { start: 0, end: 0 },
 };
@@ -242,6 +252,7 @@ function createTile() {
   tile.img.alt = '';
   tile.img.loading = 'lazy';
   tile.img.decoding = 'async';
+  tile.img.draggable = false;
   tile.img.sizes = '(max-width: 520px) 45vw, 240px';
   tile.img.addEventListener('load', () => tile.img.classList.add('loaded'));
   tile.img.addEventListener('error', () => {
@@ -251,10 +262,27 @@ function createTile() {
     }
   });
   tile.open.append(tile.img);
-  tile.open.addEventListener('click', () => {
+  tile.open.addEventListener('click', (event) => {
     if (tile.index < 0) return;
-    if (state.selectMode) toggleSelection(tile.index);
+    if (state.suppressClick) {
+      state.suppressClick = false;
+      return;
+    }
+    if (state.selectMode) selectTile(tile.index, event.shiftKey);
     else openDetail(tile.index);
+  });
+  tile.open.addEventListener('pointerdown', (event) => startPress(event, tile));
+  tile.open.addEventListener('pointerup', cancelPress);
+  tile.open.addEventListener('pointercancel', cancelPress);
+  tile.open.addEventListener('pointerleave', cancelPress);
+  tile.open.addEventListener('pointermove', (event) => {
+    if (!state.press) return;
+    if (Math.hypot(event.clientX - state.press.x, event.clientY - state.press.y) > 10) {
+      cancelPress();
+    }
+  });
+  tile.open.addEventListener('contextmenu', (event) => {
+    if (state.selectMode) event.preventDefault();
   });
   tile.open.addEventListener('focus', () => {
     if (tile.index >= 0) state.focusIndex = tile.index;
@@ -552,17 +580,36 @@ async function unlike(image) {
 
 function setSelectMode(on) {
   state.selectMode = on;
-  if (!on) state.selected.clear();
+  if (!on) {
+    state.selected.clear();
+    state.anchor = -1;
+  }
   document.body.classList.toggle('selecting', on);
   els.selectToggle.classList.toggle('active', on);
   els.selectToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
   els.bulk.hidden = !on;
+  if (!on) hideBulkHints();
   syncSelection();
 }
 
 function toggleSelection(index) {
   if (state.selected.has(index)) state.selected.delete(index);
   else state.selected.add(index);
+  syncSelection();
+}
+
+/// Plain click toggles one tile and becomes the anchor; shift-click selects
+/// the whole range between the anchor and the clicked tile.
+function selectTile(index, extend) {
+  if (extend && state.anchor >= 0) {
+    const start = Math.min(state.anchor, index);
+    const end = Math.max(state.anchor, index);
+    for (let i = start; i <= end; i++) state.selected.add(i);
+  } else {
+    if (state.selected.has(index)) state.selected.delete(index);
+    else state.selected.add(index);
+    state.anchor = index;
+  }
   syncSelection();
 }
 
@@ -580,6 +627,51 @@ function syncSelection() {
     }
   }
   els.bulkCount.textContent = state.selected.size;
+}
+
+const LONG_PRESS_MS = 450;
+
+function startPress(event, tile) {
+  if (!state.selectMode || event.button !== 0 || tile.index < 0) return;
+  cancelPress();
+  state.press = {
+    x: event.clientX,
+    y: event.clientY,
+    index: tile.index,
+    timer: setTimeout(() => {
+      if (!state.press || state.press.index !== tile.index) return;
+      state.press.timer = null;
+      state.suppressClick = true;
+      setTimeout(() => {
+        state.suppressClick = false;
+      }, 800);
+      showPreview(tile.index);
+    }, LONG_PRESS_MS),
+  };
+}
+
+function cancelPress() {
+  if (!state.press) return;
+  if (state.press.timer) clearTimeout(state.press.timer);
+  state.press = null;
+  hidePreview();
+}
+
+function showPreview(index) {
+  const image = state.images[index];
+  if (!image) return;
+  els.previewImage.src = imageUrl(image.id);
+  els.previewImage.alt = image.name;
+  els.previewName.textContent = image.name;
+  els.previewPath.textContent = image.path;
+  els.preview.hidden = false;
+}
+
+function hidePreview() {
+  if (els.preview.hidden) return;
+  els.preview.hidden = true;
+  els.previewImage.removeAttribute('src');
+  els.previewImage.alt = '';
 }
 
 async function addBulkTag(event) {
@@ -607,6 +699,8 @@ async function addBulkTag(event) {
     }
     state.allTags.add(tag);
     els.bulkTagInput.value = '';
+    hideBulkHints();
+    els.bulkTagInput.focus();
     if (state.detail >= 0 && indexes.includes(state.detail)) renderDetail();
   } catch (error) {
     console.error(error);
@@ -939,6 +1033,113 @@ els.filter.addEventListener('keydown', (event) => {
   }
 });
 
+// ------------------------------------------------------- bulk tag hints
+
+function renderBulkHints() {
+  if (document.activeElement !== els.bulkTagInput) {
+    hideBulkHints();
+    return;
+  }
+  const needle = els.bulkTagInput.value.trim().toLowerCase();
+  const suggestions = [...state.allTags]
+    .filter((tag) => tag.toLowerCase().includes(needle))
+    .sort((a, b) => {
+      const al = a.toLowerCase();
+      const bl = b.toLowerCase();
+      return (
+        Number(!al.startsWith(needle)) - Number(!bl.startsWith(needle)) ||
+        al.localeCompare(bl)
+      );
+    })
+    .slice(0, 8);
+
+  state.bulkHintSuggestions = suggestions;
+  state.bulkHintIndex = suggestions.length
+    ? Math.min(Math.max(state.bulkHintIndex, 0), suggestions.length - 1)
+    : -1;
+
+  els.bulkTagHints.replaceChildren();
+  suggestions.forEach((tag, index) => {
+    const item = document.createElement('li');
+    item.id = 'bulk-hint-' + index;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', index === state.bulkHintIndex ? 'true' : 'false');
+    // The bulk bar shows plain tag names, without the filter's # prefix.
+    item.textContent = tag;
+    item.classList.toggle('active', index === state.bulkHintIndex);
+    item.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      acceptBulkHint(index);
+    });
+    els.bulkTagHints.append(item);
+  });
+
+  els.bulkTagHints.hidden = suggestions.length === 0;
+  els.bulkTagInput.setAttribute('aria-expanded', suggestions.length ? 'true' : 'false');
+  if (state.bulkHintIndex >= 0) {
+    els.bulkTagInput.setAttribute(
+      'aria-activedescendant',
+      'bulk-hint-' + state.bulkHintIndex
+    );
+  } else {
+    els.bulkTagInput.removeAttribute('aria-activedescendant');
+  }
+}
+
+function acceptBulkHint(index) {
+  const tag = state.bulkHintSuggestions[index];
+  if (!tag) return;
+  els.bulkTagInput.value = tag;
+  hideBulkHints();
+  els.bulkTagInput.focus();
+}
+
+function hideBulkHints() {
+  state.bulkHintSuggestions = [];
+  state.bulkHintIndex = -1;
+  els.bulkTagHints.hidden = true;
+  els.bulkTagInput.setAttribute('aria-expanded', 'false');
+  els.bulkTagInput.removeAttribute('aria-activedescendant');
+}
+
+els.bulkTagInput.addEventListener('focus', () => {
+  state.bulkHintIndex = 0;
+  renderBulkHints();
+});
+els.bulkTagInput.addEventListener('input', () => {
+  state.bulkHintIndex = 0;
+  renderBulkHints();
+});
+els.bulkTagInput.addEventListener('blur', () => {
+  setTimeout(hideBulkHints, 120);
+});
+els.bulkTagInput.addEventListener('keydown', (event) => {
+  if (els.bulkTagHints.hidden || state.bulkHintSuggestions.length === 0) return;
+  const count = state.bulkHintSuggestions.length;
+  switch (event.key) {
+    case 'ArrowDown':
+      event.preventDefault();
+      state.bulkHintIndex = (state.bulkHintIndex + 1) % count;
+      renderBulkHints();
+      break;
+    case 'ArrowUp':
+      event.preventDefault();
+      state.bulkHintIndex = (state.bulkHintIndex - 1 + count) % count;
+      renderBulkHints();
+      break;
+    case 'Enter':
+    case 'Tab':
+      event.preventDefault();
+      acceptBulkHint(state.bulkHintIndex);
+      break;
+    case 'Escape':
+      event.preventDefault();
+      event.stopPropagation();
+      hideBulkHints();
+      break;
+  }
+});
+
 function focusFilter(seed) {
   els.filter.focus();
   els.filter.value = seed;
@@ -960,6 +1161,7 @@ function resetGrid() {
   state.offset = 0;
   state.detail = -1;
   state.selected.clear();
+  state.anchor = -1;
   clearWindow();
   syncSelection();
   window.scrollTo(0, 0);
@@ -985,6 +1187,7 @@ els.fullscreen.addEventListener('click', exitFullscreen);
 els.selectToggle.addEventListener('click', () => setSelectMode(!state.selectMode));
 els.bulkClear.addEventListener('click', () => {
   state.selected.clear();
+  state.anchor = -1;
   syncSelection();
 });
 els.bulkDone.addEventListener('click', () => setSelectMode(false));

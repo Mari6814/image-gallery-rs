@@ -51,7 +51,19 @@
     <div class="bulk" id="bulk" hidden>
       <span class="bulk-count" id="bulk-count">0</span>
       <form class="bulk-tag" id="bulk-tag-form" autocomplete="off">
-        <input id="bulk-tag-input" maxlength="32" placeholder="tag" aria-label="tag selected images" />
+        <div class="bulk-tag-wrap">
+          <input
+            id="bulk-tag-input"
+            maxlength="32"
+            placeholder="tag"
+            aria-label="tag selected images"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="bulk-tag-hints"
+          />
+          <ul class="hints bulk-hints" id="bulk-tag-hints" role="listbox" aria-label="tag suggestions" hidden></ul>
+        </div>
         <button class="icon" type="submit" aria-label="add tag to selected images">
           <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
             <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -60,6 +72,14 @@
       </form>
       <button class="icon" id="bulk-clear" type="button" aria-label="clear selection">×</button>
       <button class="icon" id="bulk-done" type="button" aria-label="exit select mode">✓</button>
+    </div>
+
+    <div class="preview" id="preview" hidden>
+      <img id="preview-image" alt="" />
+      <div class="preview-caption">
+        <span class="name" id="preview-name"></span>
+        <span class="path" id="preview-path"></span>
+      </div>
     </div>
 
     <dialog id="detail" aria-label="image">
