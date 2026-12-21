@@ -1,0 +1,21 @@
+[package]
+name = "image-gallery"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny self-hosted image gallery with likes and tags"
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+mime_guess = "2"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "signal"] }
+walkdir = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
