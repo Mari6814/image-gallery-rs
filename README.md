@@ -7,6 +7,7 @@ PHP) was not enough for me. It has some weird details I needed like "likes" as
 well as "dislikes" that, since I am alone, can use multiple times on purpose.
 This is not a system to manage the files on disk, it is just there to show them
 regardless of directory structure.
+![image-gallery screenshot](assets/screenshot.png)
 
 ## Run
 
