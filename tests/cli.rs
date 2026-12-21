@@ -208,6 +208,33 @@ fn find_chains_actions_and_updates_the_database() {
 }
 
 #[test]
+fn mv_to_a_directory_refuses_name_collisions() {
+    let (dir, db_path) = setup();
+    std::fs::create_dir_all(dir.path().join("other")).unwrap();
+    std::fs::copy(dir.path().join("b.png"), dir.path().join("other/b.png")).unwrap();
+    let moved = dir.path().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_image-gallery"))
+        .args([
+            "find",
+            dir.path().to_str().unwrap(),
+            "--db",
+            db_path.to_str().unwrap(),
+            "--search",
+            "@b",
+            "--mv",
+            moved.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("overwrite"));
+    assert!(dir.path().join("b.png").exists());
+    assert!(dir.path().join("other/b.png").exists());
+}
+
+#[test]
 fn rename_requires_a_single_match() {
     let (dir, db_path) = setup();
     let output = Command::new(env!("CARGO_BIN_EXE_image-gallery"))

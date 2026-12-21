@@ -47,8 +47,8 @@ struct Serve {
     addr: String,
 
     /// Directory used to cache generated thumbnails
-    #[arg(long)]
-    cache: Option<PathBuf>,
+    #[arg(long, default_value_os_t = default_cache_dir())]
+    cache: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -140,9 +140,7 @@ async fn run_server(common: Common, serve: Serve) -> Result<(), Box<dyn std::err
     let db_path = common.db.unwrap_or_else(|| PathBuf::from("gallery.json"));
     let db = open_db(&db_path)?;
 
-    let cache_dir = serve
-        .cache
-        .unwrap_or_else(|| std::env::temp_dir().join("image-gallery-thumbs"));
+    let cache_dir = serve.cache;
     std::fs::create_dir_all(&cache_dir)?;
 
     let gallery = Gallery::with_depth(workspace, cache_dir, common.depth)?;
@@ -179,11 +177,7 @@ fn print_matches(args: Find) -> Result<(), Box<dyn std::error::Error>> {
         .db
         .unwrap_or_else(|| PathBuf::from("gallery.json"));
     let db = open_db(&db_path)?;
-    let gallery = Gallery::with_depth(
-        workspace,
-        std::env::temp_dir().join("image-gallery-thumbs"),
-        args.common.depth,
-    )?;
+    let gallery = Gallery::with_depth(workspace, default_cache_dir(), args.common.depth)?;
     let entries = db.snapshot();
     let terms = args
         .search
@@ -374,6 +368,19 @@ fn validate_action(
                         .into(),
                 );
             }
+            if dest.is_dir() {
+                let mut targets = std::collections::HashSet::new();
+                for image in matches {
+                    let target = dest.join(&image.name);
+                    if !targets.insert(target.clone()) {
+                        return Err(format!(
+                            "--mv would overwrite {} (two matches share a file name); rename or move them separately",
+                            target.display()
+                        )
+                        .into());
+                    }
+                }
+            }
         }
         Action::Remove => {}
     }
@@ -469,6 +476,10 @@ fn relative_image_id(path: &Path, gallery: &Gallery) -> Option<String> {
     } else {
         Some(parts.join("/"))
     }
+}
+
+fn default_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("image-gallery-thumbs")
 }
 
 fn resolve_workspace(input: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {

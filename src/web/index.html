@@ -13,22 +13,29 @@
       <div class="bar-inner">
         <span class="ws" id="workspace" title="workspace"></span>
         <div class="bar-actions">
-          <input
-            class="filter"
-            id="filter"
-            type="search"
-            placeholder="filter"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="filter images"
-          />
+          <div class="filter-wrap">
+            <input
+              class="filter"
+              id="filter"
+              type="search"
+              placeholder="filter"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="filter images"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded="false"
+              aria-controls="tag-hints"
+            />
+            <ul class="hints" id="tag-hints" role="listbox" aria-label="tag suggestions" hidden></ul>
+          </div>
           <button class="icon" id="select-toggle" type="button" aria-label="select images" aria-pressed="false" title="select">
             <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
               <rect x="4" y="4" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.5"/>
               <path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </button>
-          <button class="icon" id="sort" type="button" aria-label="sort" title="sort by priority">
+          <button class="icon" id="sort" type="button" aria-label="sort by new" title="sort: new (click for likes)">
             <span aria-hidden="true">⇅</span>
           </button>
         </div>

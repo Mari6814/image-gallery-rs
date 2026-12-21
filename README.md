@@ -65,7 +65,8 @@ when exactly one image matches), `--rename NAME` (single match only).
 Modifiers: `--verbose`/`-v` prints each operation, `--interactive`/`-i` asks
 before each one (`y` yes, `a` all, `q` quit), `--dry-run`/`-n` only prints the
 plan. Moving or renaming updates the database key; deleting removes the entry;
-moving outside the workspace drops it.
+moving outside the workspace drops it. `--mv` into a directory refuses to
+overwrite a file that another match in the same run would also target.
 
 ## What it does
 
@@ -79,7 +80,8 @@ moving outside the workspace drops it.
 - **Filtering** – the filter box understands `#tag`, `/location`, `@filename`
   and bare words (matched against all three). Terms are ANDed, and a leading
   `-` negates one, e.g. `#night -#blurry /city`. `#liked` and `#disliked` are
-  implied tags backed by the like counter.
+  implied tags backed by the like counter, and existing tags are suggested
+  while you type.
 - **Detail view** – click a tile for the full image, its name, its path
   relative to the workspace, tags and the like counter.
 - **Fullscreen view** – just the image, no overlay. It starts an automatic
@@ -121,7 +123,7 @@ survives moving the workspace around.
 ## HTTP API
 
 ```
-GET    /api/overview?offset=0&limit=24&sort=name|likes&q=%23night
+GET    /api/overview?offset=0&limit=24&sort=new|name|likes&q=%23night
 GET    /api/image?id=<path>
 POST   /api/like?id=<path>
 POST   /api/unlike?id=<path>

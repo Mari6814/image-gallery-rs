@@ -11,6 +11,7 @@ const els = {
   workspace: $('#workspace'),
   sort: $('#sort'),
   filter: $('#filter'),
+  hints: $('#tag-hints'),
   status: $('#status'),
   selectToggle: $('#select-toggle'),
   bulk: $('#bulk'),
@@ -42,7 +43,8 @@ const els = {
 const state = {
   images: [],
   total: 0,
-  sort: 'name',
+  offset: 0,
+  sort: 'new',
   query: '',
   generation: 0,
   pending: null,
@@ -59,6 +61,9 @@ const state = {
   statusKey: '',
   selectMode: false,
   selected: new Set(),
+  allTags: new Set(),
+  hintSuggestions: [],
+  hintIndex: -1,
   layout: { columns: 1, gap: 10, pad: 12, tileWidth: 180, rowStride: 190 },
   view: { start: 0, end: 0 },
 };
@@ -94,7 +99,9 @@ function thumbUrl(id, width) {
 function loadChunk() {
   if (state.pending) return state.pending;
   if (state.errored) return Promise.resolve();
-  if (state.total && state.images.length >= state.total) return Promise.resolve();
+  if (state.total && (state.images.length >= state.total || state.offset >= state.total)) {
+    return Promise.resolve();
+  }
   const generation = state.generation;
   const promise = fetchChunk().finally(() => {
     if (state.pending === promise) state.pending = null;
@@ -112,14 +119,33 @@ async function fetchChunk() {
   const generation = state.generation;
   try {
     const data = await api(
-      `/api/overview?offset=${state.images.length}&limit=${CHUNK}&sort=${state.sort}&q=${encodeURIComponent(state.query)}`
+      `/api/overview?offset=${state.offset}&limit=${CHUNK}&sort=${state.sort}&q=${encodeURIComponent(state.query)}`
     );
     if (generation !== state.generation) return;
+    if (state.images.length > 0 && data.total !== state.total) {
+      // Files appeared or disappeared while browsing: restart so chunk
+      // boundaries cannot duplicate or skip images.
+      state.images = [];
+      state.offset = 0;
+      state.total = data.total;
+      state.selected.clear();
+      clearWindow();
+      syncSelection();
+      return;
+    }
     state.total = data.total;
     state.retries = 0;
+    state.offset += data.images.length;
+    const known = new Set(state.images.map((image) => image.id));
+    for (const image of data.images) {
+      if (known.has(image.id)) continue;
+      known.add(image.id);
+      state.images.push(image);
+    }
     els.workspace.textContent = data.workspace;
     els.workspace.title = data.workspace;
-    state.images.push(...data.images);
+    for (const tag of data.tags || []) state.allTags.add(tag);
+    renderHints();
   } catch (error) {
     console.error(error);
     state.errored = true;
@@ -579,6 +605,7 @@ async function addBulkTag(event) {
         image.tags.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
       }
     }
+    state.allTags.add(tag);
     els.bulkTagInput.value = '';
     if (state.detail >= 0 && indexes.includes(state.detail)) renderDetail();
   } catch (error) {
@@ -603,6 +630,7 @@ async function openDetail(index) {
 function renderDetail() {
   const image = state.images[state.detail];
   if (!image) return;
+  els.tagInput.value = '';
   els.detailImage.src = imageUrl(image.id);
   els.detailImage.alt = image.name;
   els.detailName.textContent = image.name;
@@ -666,6 +694,7 @@ async function addTag(event) {
       body: JSON.stringify({ tag }),
     });
     image.tags = data.tags;
+    state.allTags.add(tag);
     els.tagInput.value = '';
     renderTags(image);
   } catch (error) {
@@ -765,11 +794,15 @@ function toggleSlideshow() {
 
 // ------------------------------------------------------------------- setup
 
+const SORT_MODES = ['new', 'likes', 'name'];
+
 els.sort.addEventListener('click', () => {
-  state.sort = state.sort === 'name' ? 'likes' : 'name';
+  const current = SORT_MODES.indexOf(state.sort);
+  state.sort = SORT_MODES[(current + 1) % SORT_MODES.length];
+  const next = SORT_MODES[(SORT_MODES.indexOf(state.sort) + 1) % SORT_MODES.length];
   els.sort.classList.toggle('active', state.sort === 'likes');
-  els.sort.title =
-    state.sort === 'likes' ? 'sorted by priority (click for name)' : 'sorted by name (click for priority)';
+  els.sort.title = `sort: ${state.sort} (click for ${next})`;
+  els.sort.setAttribute('aria-label', `sort by ${state.sort}`);
   resetGrid();
 });
 
@@ -782,8 +815,129 @@ function queueFilter() {
   }, 180);
 }
 
-els.filter.addEventListener('input', queueFilter);
-els.filter.addEventListener('search', queueFilter);
+/// The token being typed at the end of the filter, if it is tag-ish.
+function filterToken(value) {
+  const match = value.match(/(?:^|\s)(\S*)$/);
+  if (!match || !match[1]) return null;
+  const token = match[1];
+  const negative = token.startsWith('-');
+  const body = negative ? token.slice(1) : token;
+  if (!body || body.startsWith('/') || body.startsWith('@')) return null;
+  const hashed = body.startsWith('#');
+  return {
+    start: value.length - token.length,
+    negative,
+    needle: hashed ? body.slice(1) : body,
+  };
+}
+
+function renderHints() {
+  if (document.activeElement !== els.filter) {
+    hideHints();
+    return;
+  }
+  const token = filterToken(els.filter.value);
+  let suggestions = [];
+  if (token && state.allTags.size > 0) {
+    const needle = token.needle.toLowerCase();
+    suggestions = [...state.allTags]
+      .filter((tag) => tag.toLowerCase().includes(needle))
+      .sort((a, b) => {
+        const al = a.toLowerCase();
+        const bl = b.toLowerCase();
+        return (
+          Number(!al.startsWith(needle)) - Number(!bl.startsWith(needle)) ||
+          al.localeCompare(bl)
+        );
+      })
+      .slice(0, 8);
+  }
+
+  state.hintSuggestions = suggestions;
+  state.hintIndex = suggestions.length
+    ? Math.min(Math.max(state.hintIndex, 0), suggestions.length - 1)
+    : -1;
+
+  els.hints.replaceChildren();
+  suggestions.forEach((tag, index) => {
+    const item = document.createElement('li');
+    item.id = 'hint-' + index;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', index === state.hintIndex ? 'true' : 'false');
+    item.textContent = (token.negative ? '-#' : '#') + tag;
+    item.classList.toggle('active', index === state.hintIndex);
+    item.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      acceptHint(index);
+    });
+    els.hints.append(item);
+  });
+
+  els.hints.hidden = suggestions.length === 0;
+  els.filter.setAttribute('aria-expanded', suggestions.length ? 'true' : 'false');
+  if (state.hintIndex >= 0) {
+    els.filter.setAttribute('aria-activedescendant', 'hint-' + state.hintIndex);
+  } else {
+    els.filter.removeAttribute('aria-activedescendant');
+  }
+}
+
+function acceptHint(index) {
+  const token = filterToken(els.filter.value);
+  const tag = state.hintSuggestions[index];
+  if (!token || !tag) return;
+  const prefix = token.negative ? '-#' : '#';
+  els.filter.value = els.filter.value.slice(0, token.start) + prefix + tag + ' ';
+  hideHints();
+  els.filter.focus();
+  queueFilter();
+}
+
+function hideHints() {
+  state.hintSuggestions = [];
+  state.hintIndex = -1;
+  els.hints.hidden = true;
+  els.filter.setAttribute('aria-expanded', 'false');
+  els.filter.removeAttribute('aria-activedescendant');
+}
+
+els.filter.addEventListener('input', () => {
+  state.hintIndex = 0;
+  renderHints();
+  queueFilter();
+});
+els.filter.addEventListener('search', () => {
+  hideHints();
+  queueFilter();
+});
+els.filter.addEventListener('blur', () => {
+  setTimeout(hideHints, 120);
+});
+els.filter.addEventListener('keydown', (event) => {
+  if (els.hints.hidden || state.hintSuggestions.length === 0) return;
+  const count = state.hintSuggestions.length;
+  switch (event.key) {
+    case 'ArrowDown':
+      event.preventDefault();
+      state.hintIndex = (state.hintIndex + 1) % count;
+      renderHints();
+      break;
+    case 'ArrowUp':
+      event.preventDefault();
+      state.hintIndex = (state.hintIndex - 1 + count) % count;
+      renderHints();
+      break;
+    case 'Enter':
+    case 'Tab':
+      event.preventDefault();
+      acceptHint(state.hintIndex);
+      break;
+    case 'Escape':
+      event.preventDefault();
+      hideHints();
+      break;
+  }
+});
 
 function focusFilter(seed) {
   els.filter.focus();
@@ -793,6 +947,8 @@ function focusFilter(seed) {
 }
 
 function resetGrid() {
+  if (els.fullscreen.open) exitFullscreen();
+  if (els.detail.open) els.detail.close();
   state.generation += 1;
   state.pending = null;
   state.errored = false;
@@ -801,6 +957,7 @@ function resetGrid() {
   state.retryTimer = null;
   state.images = [];
   state.total = 0;
+  state.offset = 0;
   state.detail = -1;
   state.selected.clear();
   clearWindow();

@@ -79,6 +79,8 @@ struct ImageSummary {
     tags: Vec<String>,
     src: String,
     thumb: String,
+    #[serde(skip_serializing)]
+    modified: u128,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +90,7 @@ struct OverviewResponse {
     offset: usize,
     limit: usize,
     sort: String,
+    tags: Vec<String>,
     images: Vec<ImageSummary>,
 }
 
@@ -99,7 +102,8 @@ async fn overview(
     let offset = query.offset.unwrap_or(0);
     let sort = match query.sort.as_deref() {
         Some("likes") => "likes",
-        _ => "name",
+        Some("name") => "name",
+        _ => "new",
     };
 
     let entries = state.db.snapshot();
@@ -119,9 +123,19 @@ async fn overview(
                 tags: entry.tags,
                 src: format!("/img/{encoded}"),
                 thumb: format!("/thumb/{encoded}"),
+                modified: image.modified,
             }
         })
         .collect();
+
+    // Every tag in the workspace, for the filter input's hints. Collected
+    // before filtering so hints do not shrink while a query is typed.
+    let mut tags: Vec<String> = images
+        .iter()
+        .flat_map(|image| image.tags.iter().cloned())
+        .collect();
+    tags.sort_by_key(|tag| tag.to_lowercase());
+    tags.dedup();
 
     let terms = filter::parse(query.q.as_deref().unwrap_or_default());
     if !terms.is_empty() {
@@ -136,10 +150,12 @@ async fn overview(
         });
     }
 
-    // The list arrives sorted by name; a stable sort by likes keeps that
-    // order for ties.
-    if sort == "likes" {
-        images.sort_by(|a, b| b.likes.cmp(&a.likes));
+    // The list arrives sorted by name, so the stable sorts keep that order
+    // for ties.
+    match sort {
+        "likes" => images.sort_by(|a, b| b.likes.cmp(&a.likes)),
+        "name" => {}
+        _ => images.sort_by_key(|image| std::cmp::Reverse(image.modified)),
     }
 
     let total = images.len();
@@ -151,6 +167,7 @@ async fn overview(
         offset,
         limit,
         sort: sort.to_string(),
+        tags,
         images,
     })
 }

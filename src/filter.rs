@@ -58,22 +58,24 @@ pub fn parse(input: &str) -> Vec<Term> {
 impl Term {
     pub fn matches(&self, target: &Target<'_>) -> bool {
         let needle = self.needle.as_str();
-        let tag = || {
+        let real_tag = || {
             target
                 .tags
                 .iter()
                 .any(|tag| tag.to_lowercase().contains(needle))
-                // #liked / #disliked are implied by the like counter.
-                || (needle == "liked" && target.likes > 0)
-                || (needle == "disliked" && target.likes < 0)
+        };
+        // #liked / #disliked are implied by the like counter. They only exist
+        // in the #tag form, not for bare words.
+        let implied_tag = || {
+            (needle == "liked" && target.likes > 0) || (needle == "disliked" && target.likes < 0)
         };
         let path = || target.path.to_lowercase().contains(needle);
         let name = || target.name.to_lowercase().contains(needle);
         match self.field {
-            Field::Tag => tag(),
+            Field::Tag => real_tag() || implied_tag(),
             Field::Path => path(),
             Field::Name => name(),
-            Field::Any => tag() || path() || name(),
+            Field::Any => real_tag() || path() || name(),
         }
     }
 }
@@ -134,12 +136,30 @@ mod tests {
     fn liked_and_disliked_are_implied_tags() {
         let tags: Vec<String> = Vec::new();
         assert!(matches_query("#liked", &target("a.jpg", "a.jpg", &tags, 2)));
-        assert!(!matches_query("#liked", &target("a.jpg", "a.jpg", &tags, 0)));
-        assert!(!matches_query("#liked", &target("a.jpg", "a.jpg", &tags, -1)));
-        assert!(matches_query("#disliked", &target("a.jpg", "a.jpg", &tags, -1)));
-        assert!(!matches_query("#disliked", &target("a.jpg", "a.jpg", &tags, 0)));
-        assert!(matches_query("-#liked", &target("a.jpg", "a.jpg", &tags, -1)));
-        assert!(matches_query("#liked /a", &target("a.jpg", "a.jpg", &tags, 1)));
+        assert!(!matches_query(
+            "#liked",
+            &target("a.jpg", "a.jpg", &tags, 0)
+        ));
+        assert!(!matches_query(
+            "#liked",
+            &target("a.jpg", "a.jpg", &tags, -1)
+        ));
+        assert!(matches_query(
+            "#disliked",
+            &target("a.jpg", "a.jpg", &tags, -1)
+        ));
+        assert!(!matches_query(
+            "#disliked",
+            &target("a.jpg", "a.jpg", &tags, 0)
+        ));
+        assert!(matches_query(
+            "-#liked",
+            &target("a.jpg", "a.jpg", &tags, -1)
+        ));
+        assert!(matches_query(
+            "#liked /a",
+            &target("a.jpg", "a.jpg", &tags, 1)
+        ));
         // Bare words do not use the implied tags.
         assert!(!matches_query("liked", &target("a.jpg", "a.jpg", &tags, 1)));
     }

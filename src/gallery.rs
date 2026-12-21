@@ -20,6 +20,8 @@ pub struct ImageEntry {
     pub name: String,
     /// Directory relative to the workspace, empty for the root.
     pub dir: String,
+    /// Last modification time in nanoseconds since the Unix epoch.
+    pub modified: u128,
 }
 
 impl ImageEntry {
@@ -86,10 +88,18 @@ impl Gallery {
             let Some((name, dir)) = parts.split_last() else {
                 continue;
             };
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
             images.push(ImageEntry {
                 id: parts.join("/"),
                 name: name.clone(),
                 dir: dir.join("/"),
+                modified,
             });
         }
         images.sort_by(|a, b| {
@@ -281,11 +291,38 @@ mod tests {
         let dir = workspace();
         let gallery = Gallery::new(dir.path().to_path_buf(), dir.path().join("cache")).unwrap();
         assert!(gallery.resolve("nature/lake.png").is_some());
-        assert!(gallery.resolve("../etc/passwd").is_none());
-        assert!(gallery.resolve("nature/../../etc/passwd").is_none());
-        assert!(gallery.resolve("/etc/passwd").is_none());
-        assert!(gallery.resolve("notes.txt").is_none());
-        assert!(gallery.resolve("missing.png").is_none());
+        assert!(gallery.resolve("./nature/./lake.png").is_some());
+        for bad in [
+            "..",
+            "../root.jpg",
+            "nature/../../root.jpg",
+            "./../root.jpg",
+            "nature/../..",
+            "/etc/passwd",
+            "//etc/passwd",
+            "C:\\Windows\\x.png",
+            "lake\0.png",
+            "notes.txt",
+            "missing.png",
+        ] {
+            assert!(gallery.resolve(bad).is_none(), "should reject {bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_symlinks_that_escape_the_workspace() {
+        let dir = workspace();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.jpg");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))
+            .save(&secret)
+            .unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join("escape.jpg")).unwrap();
+
+        let gallery = Gallery::new(dir.path().to_path_buf(), dir.path().join("cache")).unwrap();
+        assert!(gallery.resolve("escape.jpg").is_none());
+        assert!(gallery.list().iter().all(|entry| entry.id != "escape.jpg"));
     }
 
     #[test]

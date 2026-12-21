@@ -100,11 +100,31 @@ async fn overview_is_chunked_and_sorted() {
             .to_string()
     );
 
-    let (_, _, body) = call(&app, "GET", "/api/overview?offset=1&limit=5", None).await;
+    let (_, _, body) = call(
+        &app,
+        "GET",
+        "/api/overview?offset=1&limit=5&sort=name",
+        None,
+    )
+    .await;
     let page = json(&body);
     assert_eq!(page["images"].as_array().unwrap().len(), 1);
     assert_eq!(page["images"][0]["id"], "nature/lake.png");
     assert_eq!(page["images"][0]["dir"], "nature");
+
+    // The default sort is newest-first by file modification time.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(fixture.dir.path().join("beach.jpg"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let (_, _, default_body) = call(&app, "GET", "/api/overview?limit=5", None).await;
+    let (_, _, new_body) = call(&app, "GET", "/api/overview?limit=5&sort=new", None).await;
+    assert_eq!(json(&default_body)["sort"], "new");
+    assert_eq!(json(&default_body)["images"], json(&new_body)["images"]);
+    assert_eq!(json(&default_body)["images"][0]["id"], "nature/lake.png");
 
     // Likes are priorities: the liked image moves to the front.
     call(&app, "POST", "/api/like?id=nature/lake.png", None).await;
@@ -267,6 +287,47 @@ async fn bulk_tags_update_every_selected_image() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn image_routes_reject_traversal_and_symlink_escapes() {
+    let fixture = fixture();
+    let app = fixture.app;
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.jpg");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))
+            .save(&secret)
+            .unwrap();
+        std::os::unix::fs::symlink(&secret, fixture.dir.path().join("escape.jpg")).unwrap();
+        let (status, _, _) = call(&app, "GET", "/img/escape.jpg", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    for uri in [
+        "/img/..%2F..%2Fetc%2Fpasswd",
+        "/img/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+        "/img/nature%2F..%2F..%2Fetc%2Fpasswd",
+        "/img/%252e%252e%252fetc%252fpasswd",
+        "/img/%00.png",
+        "/img//etc/passwd",
+        "/img/%5C..%5C..%5Cetc%5Cpasswd",
+        "/img/notes.txt",
+        "/thumb/..%2F..%2Fetc%2Fpasswd",
+        "/thumb/%2e%2e%2fbeach.jpg",
+    ] {
+        let (status, _, _) = call(&app, "GET", uri, None).await;
+        assert!(
+            status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST,
+            "{uri} should be rejected, got {status}"
+        );
+    }
+
+    // The legitimate nested path still works.
+    let (status, _, _) = call(&app, "GET", "/img/nature/lake.png", None).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
