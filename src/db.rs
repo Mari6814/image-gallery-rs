@@ -2,7 +2,8 @@ use std::{
     collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
+    time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
@@ -40,16 +41,33 @@ impl Default for Database {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: u128,
+    len: u64,
+}
+
+#[derive(Debug)]
+struct Inner {
+    data: Database,
+    stamp: Option<Stamp>,
+}
+
 /// A tiny JSON-backed database. All access goes through a mutex, and every
 /// mutation is persisted atomically (write a temp file, then rename).
+///
+/// The file is shared with other processes (the `find` CLI can move or delete
+/// images), so the in-memory copy is reloaded whenever the file changes on
+/// disk.
 #[derive(Debug)]
 pub struct Db {
     path: PathBuf,
-    inner: Mutex<Database>,
+    inner: Mutex<Inner>,
 }
 
 impl Db {
     pub fn open(path: PathBuf) -> io::Result<Self> {
+        let stamp = stamp(&path);
         let data = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(db) => db,
@@ -66,7 +84,7 @@ impl Db {
         };
         Ok(Self {
             path,
-            inner: Mutex::new(data),
+            inner: Mutex::new(Inner { data, stamp }),
         })
     }
 
@@ -76,32 +94,37 @@ impl Db {
 
     /// A point-in-time copy of the database, used to decorate overview pages.
     pub fn snapshot(&self) -> Database {
-        self.lock().clone()
+        self.lock().data.clone()
     }
 
     pub fn entry(&self, id: &str) -> Entry {
-        self.lock().images.get(id).cloned().unwrap_or_default()
+        self.lock()
+            .data
+            .images
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Increment the like counter. Likes are a priority score, so a single
     /// image can be liked as many times as the user wants.
     pub fn like(&self, id: &str) -> io::Result<i64> {
-        let mut db = self.lock();
-        let entry = db.images.entry(id.to_string()).or_default();
+        let mut inner = self.lock();
+        let entry = inner.data.images.entry(id.to_string()).or_default();
         entry.likes = entry.likes.saturating_add(1);
         let likes = entry.likes;
-        self.persist(&db)?;
+        self.persist(&mut inner)?;
         Ok(likes)
     }
 
     /// Decrement the counter. It may go negative: a dislike is just a
     /// negative like count.
     pub fn unlike(&self, id: &str) -> io::Result<i64> {
-        let mut db = self.lock();
-        let entry = db.images.entry(id.to_string()).or_default();
+        let mut inner = self.lock();
+        let entry = inner.data.images.entry(id.to_string()).or_default();
         entry.likes = entry.likes.saturating_sub(1);
         let likes = entry.likes;
-        self.persist(&db)?;
+        self.persist(&mut inner)?;
         Ok(likes)
     }
 
@@ -110,14 +133,14 @@ impl Db {
         if tag.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty tag"));
         }
-        let mut db = self.lock();
-        let entry = db.images.entry(id.to_string()).or_default();
+        let mut inner = self.lock();
+        let entry = inner.data.images.entry(id.to_string()).or_default();
         if !entry.tags.iter().any(|existing| existing == tag) {
             entry.tags.push(tag.to_string());
             entry.tags.sort_by_key(|tag| tag.to_lowercase());
         }
         let tags = entry.tags.clone();
-        self.persist(&db)?;
+        self.persist(&mut inner)?;
         Ok(tags)
     }
 
@@ -132,35 +155,35 @@ impl Db {
         unique.sort_unstable();
         unique.dedup();
 
-        let mut db = self.lock();
+        let mut inner = self.lock();
         for id in &unique {
-            let entry = db.images.entry((*id).to_string()).or_default();
+            let entry = inner.data.images.entry((*id).to_string()).or_default();
             if !entry.tags.iter().any(|existing| existing == tag) {
                 entry.tags.push(tag.to_string());
                 entry.tags.sort_by_key(|tag| tag.to_lowercase());
             }
         }
-        self.persist(&db)?;
+        self.persist(&mut inner)?;
         Ok(unique.len())
     }
 
     pub fn remove_tag(&self, id: &str, tag: &str) -> io::Result<Vec<String>> {
-        let mut db = self.lock();
-        let entry = db.images.entry(id.to_string()).or_default();
+        let mut inner = self.lock();
+        let entry = inner.data.images.entry(id.to_string()).or_default();
         entry.tags.retain(|existing| existing != tag);
         let tags = entry.tags.clone();
-        self.persist(&db)?;
+        self.persist(&mut inner)?;
         Ok(tags)
     }
 
     /// Forget everything about an image (used when the file is deleted or
     /// moved out of the workspace).
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        let mut db = self.lock();
-        if db.images.remove(id).is_none() {
+        let mut inner = self.lock();
+        if inner.data.images.remove(id).is_none() {
             return Ok(());
         }
-        self.persist(&db)
+        self.persist(&mut inner)
     }
 
     /// Move an entry to a new workspace-relative id after a file was moved or
@@ -170,27 +193,44 @@ impl Db {
         if from == to {
             return Ok(());
         }
-        let mut db = self.lock();
-        let entry = db.images.remove(from);
+        let mut inner = self.lock();
+        let entry = inner.data.images.remove(from);
         match entry {
             Some(entry) => {
-                db.images.insert(to.to_string(), entry);
+                inner.data.images.insert(to.to_string(), entry);
             }
             None => {
-                db.images.remove(to);
+                inner.data.images.remove(to);
             }
         }
-        self.persist(&db)
+        self.persist(&mut inner)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Database> {
-        self.inner
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        let mut inner = self
+            .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = stamp(&self.path);
+        if current != inner.stamp {
+            match current {
+                Some(current) => {
+                    let reloaded: Option<Database> = std::fs::read(&self.path)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    if let Some(data) = reloaded {
+                        inner.data = data;
+                    }
+                    inner.stamp = Some(current);
+                }
+                None => inner.stamp = None,
+            }
+        }
+        inner
     }
 
-    fn persist(&self, db: &Database) -> io::Result<()> {
-        let data = serde_json::to_vec_pretty(db).map_err(io::Error::other)?;
+    fn persist(&self, inner: &mut Inner) -> io::Result<()> {
+        let data = serde_json::to_vec_pretty(&inner.data).map_err(io::Error::other)?;
         let parent = self
             .path
             .parent()
@@ -205,8 +245,23 @@ impl Db {
         let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
         std::fs::write(&tmp, data)?;
         std::fs::rename(&tmp, &self.path)?;
+        inner.stamp = stamp(&self.path);
         Ok(())
     }
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    Some(Stamp {
+        modified,
+        len: meta.len(),
+    })
 }
 
 #[cfg(test)]
@@ -274,6 +329,28 @@ mod tests {
         }
         let reopened = Db::open(path).unwrap();
         assert!(reopened.snapshot().images.is_empty());
+    }
+
+    #[test]
+    fn reloads_when_another_process_changes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gallery.json");
+        let db = Db::open(path.clone()).unwrap();
+        db.like("a.png").unwrap();
+
+        // Simulate the CLI (a second process) writing an update.
+        let other = Db::open(path.clone()).unwrap();
+        other.add_tag("a.png", "external").unwrap();
+
+        // The first handle notices the file changed and refreshes.
+        assert_eq!(db.entry("a.png").tags, vec!["external"]);
+        assert_eq!(db.entry("a.png").likes, 1);
+
+        // A later mutation keeps the external change instead of clobbering it.
+        db.like("a.png").unwrap();
+        let disk = Db::open(path).unwrap();
+        assert_eq!(disk.entry("a.png").likes, 2);
+        assert_eq!(disk.entry("a.png").tags, vec!["external"]);
     }
 
     #[test]

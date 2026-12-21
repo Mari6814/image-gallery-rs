@@ -118,7 +118,9 @@ overwrite a file that another match in the same run would also target.
 ```
 
 Images are keyed by their path relative to the workspace, so the database
-survives moving the workspace around.
+survives moving the workspace around. The running server reloads the file
+whenever another process (for example the `find` CLI moving or deleting an
+image) changes it, so a page reload always shows the current state.
 
 ## HTTP API
 
