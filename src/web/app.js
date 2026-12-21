@@ -11,6 +11,14 @@ const els = {
   workspace: $('#workspace'),
   sort: $('#sort'),
   filter: $('#filter'),
+  status: $('#status'),
+  selectToggle: $('#select-toggle'),
+  bulk: $('#bulk'),
+  bulkCount: $('#bulk-count'),
+  bulkTagForm: $('#bulk-tag-form'),
+  bulkTagInput: $('#bulk-tag-input'),
+  bulkClear: $('#bulk-clear'),
+  bulkDone: $('#bulk-done'),
   viewport: $('#viewport'),
   grid: $('#grid'),
   detail: $('#detail'),
@@ -48,6 +56,9 @@ const state = {
   timer: null,
   frame: 0,
   focusIndex: 0,
+  statusKey: '',
+  selectMode: false,
+  selected: new Set(),
   layout: { columns: 1, gap: 10, pad: 12, tileWidth: 180, rowStride: 190 },
   view: { start: 0, end: 0 },
 };
@@ -87,9 +98,13 @@ function loadChunk() {
   const generation = state.generation;
   const promise = fetchChunk().finally(() => {
     if (state.pending === promise) state.pending = null;
-    if (generation === state.generation) renderWindow();
+    if (generation === state.generation) {
+      renderWindow();
+      updateStatus();
+    }
   });
   state.pending = promise;
+  updateStatus();
   return promise;
 }
 
@@ -101,22 +116,25 @@ async function fetchChunk() {
     );
     if (generation !== state.generation) return;
     state.total = data.total;
+    state.retries = 0;
     els.workspace.textContent = data.workspace;
     els.workspace.title = data.workspace;
     state.images.push(...data.images);
   } catch (error) {
     console.error(error);
     state.errored = true;
-    // Retry a transient failure a few times with a small backoff; a scroll
-    // or click also retries immediately.
-    if (generation === state.generation && state.retries < 3 && !state.retryTimer) {
-      state.retries += 1;
+    // Keep retrying with a capped backoff; a scroll or click retries
+    // immediately. This also covers a first load, where nothing is
+    // scrollable yet.
+    if (generation === state.generation && !state.retryTimer) {
+      const delay = Math.min(500 * 2 ** state.retries, 8000);
+      state.retries = Math.min(state.retries + 1, 5);
       state.retryTimer = setTimeout(() => {
         state.retryTimer = null;
         if (!state.errored || generation !== state.generation) return;
         state.errored = false;
         loadChunk();
-      }, 500 * state.retries);
+      }, delay);
     }
   }
 }
@@ -128,6 +146,42 @@ async function ensureLoaded(index) {
     if (state.images.length === before) break;
   }
   return state.images[index];
+}
+
+function updateStatus() {
+  const key = [state.errored, state.pending !== null, state.total, state.query].join('|');
+  if (key === state.statusKey) return;
+  state.statusKey = key;
+
+  const nodes = [];
+  if (state.errored) {
+    nodes.push(document.createTextNode('could not load images'));
+  } else if (state.pending && state.images.length === 0) {
+    nodes.push(document.createTextNode('loading…'));
+  } else if (state.total === 0) {
+    nodes.push(document.createTextNode(state.query ? 'no matches' : 'no images'));
+  } else {
+    nodes.push(
+      document.createTextNode(`${state.total} image${state.total === 1 ? '' : 's'}`)
+    );
+  }
+
+  if (state.query) {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'clear';
+    clear.setAttribute('aria-label', 'clear filter');
+    clear.textContent = '×';
+    clear.addEventListener('click', () => {
+      els.filter.value = '';
+      state.query = '';
+      resetGrid();
+      els.filter.focus();
+    });
+    nodes.push(clear);
+  }
+
+  els.status.replaceChildren(...nodes);
 }
 
 // ------------------------------------------------------------- virtual grid
@@ -172,7 +226,9 @@ function createTile() {
   });
   tile.open.append(tile.img);
   tile.open.addEventListener('click', () => {
-    if (tile.index >= 0) openDetail(tile.index);
+    if (tile.index < 0) return;
+    if (state.selectMode) toggleSelection(tile.index);
+    else openDetail(tile.index);
   });
   tile.open.addEventListener('focus', () => {
     if (tile.index >= 0) state.focusIndex = tile.index;
@@ -215,6 +271,7 @@ function releaseTile(tile) {
   tile.figure.style.order = '';
   tile.figure.removeAttribute('data-index');
   tile.figure.classList.remove('skeleton');
+  tile.figure.classList.remove('selected');
   tile.open.tabIndex = -1;
   tile.open.removeAttribute('aria-label');
   tile.img.removeAttribute('src');
@@ -231,6 +288,7 @@ function updateTile(tile, index) {
   const image = state.images[index];
   const imageId = image ? image.id : null;
   tile.figure.style.order = String(index - state.view.start);
+  tile.figure.classList.toggle('selected', state.selected.has(index));
   if (tile.index === index && tile.imageId === imageId) return;
   tile.index = index;
   tile.imageId = imageId;
@@ -241,6 +299,7 @@ function updateTile(tile, index) {
     // Metadata for this row has not arrived yet: show a placeholder.
     tile.figure.classList.add('skeleton');
     tile.open.setAttribute('aria-label', 'loading');
+    tile.open.removeAttribute('aria-pressed');
     tile.img.alt = '';
     tile.img.removeAttribute('src');
     tile.img.removeAttribute('srcset');
@@ -253,7 +312,14 @@ function updateTile(tile, index) {
   }
 
   tile.figure.classList.remove('skeleton');
-  tile.open.setAttribute('aria-label', 'open ' + image.name);
+  if (state.selectMode) {
+    const selected = state.selected.has(index);
+    tile.open.setAttribute('aria-label', (selected ? 'deselect ' : 'select ') + image.name);
+    tile.open.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  } else {
+    tile.open.setAttribute('aria-label', 'open ' + image.name);
+    tile.open.removeAttribute('aria-pressed');
+  }
   tile.name.textContent = image.name;
   tile.dir.textContent = image.dir ? image.dir + '/' : '';
   tile.img.alt = image.name;
@@ -423,14 +489,18 @@ function syncLike(image) {
     els.detailLike.setAttribute('aria-label', `like ${image.name}, ${image.likes} likes`);
     els.detailLike.setAttribute('aria-pressed', image.likes > 0 ? 'true' : 'false');
     els.detailUnlike.setAttribute('aria-label', `remove like from ${image.name}`);
-    els.detailUnlike.disabled = image.likes === 0;
   }
 }
 
+const likeRequests = new Map();
+
 async function like(image) {
   if (!image) return;
+  const sequence = (likeRequests.get(image.id) || 0) + 1;
+  likeRequests.set(image.id, sequence);
   try {
     const data = await api('/api/like?id=' + encodeURIComponent(image.id), { method: 'POST' });
+    if (likeRequests.get(image.id) !== sequence) return;
     image.likes = data.likes;
     syncLike(image);
   } catch (error) {
@@ -440,10 +510,77 @@ async function like(image) {
 
 async function unlike(image) {
   if (!image) return;
+  const sequence = (likeRequests.get(image.id) || 0) + 1;
+  likeRequests.set(image.id, sequence);
   try {
     const data = await api('/api/unlike?id=' + encodeURIComponent(image.id), { method: 'POST' });
+    if (likeRequests.get(image.id) !== sequence) return;
     image.likes = data.likes;
     syncLike(image);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// ------------------------------------------------------------ select mode
+
+function setSelectMode(on) {
+  state.selectMode = on;
+  if (!on) state.selected.clear();
+  document.body.classList.toggle('selecting', on);
+  els.selectToggle.classList.toggle('active', on);
+  els.selectToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+  els.bulk.hidden = !on;
+  syncSelection();
+}
+
+function toggleSelection(index) {
+  if (state.selected.has(index)) state.selected.delete(index);
+  else state.selected.add(index);
+  syncSelection();
+}
+
+function syncSelection() {
+  for (const [index, tile] of active) {
+    const selected = state.selected.has(index);
+    const image = state.images[index];
+    tile.figure.classList.toggle('selected', selected);
+    if (state.selectMode && image) {
+      tile.open.setAttribute('aria-label', (selected ? 'deselect ' : 'select ') + image.name);
+      tile.open.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    } else if (image) {
+      tile.open.setAttribute('aria-label', 'open ' + image.name);
+      tile.open.removeAttribute('aria-pressed');
+    }
+  }
+  els.bulkCount.textContent = state.selected.size;
+}
+
+async function addBulkTag(event) {
+  event.preventDefault();
+  const tag = els.bulkTagInput.value.trim();
+  if (!tag || state.selected.size === 0) return;
+  const indexes = [...state.selected];
+  const ids = indexes
+    .map((index) => state.images[index] && state.images[index].id)
+    .filter(Boolean);
+  if (ids.length === 0) return;
+  try {
+    await api('/api/tags/bulk', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, tag }),
+    });
+    for (const index of indexes) {
+      const image = state.images[index];
+      if (!image) continue;
+      if (!image.tags.some((existing) => existing === tag)) {
+        image.tags.push(tag);
+        image.tags.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      }
+    }
+    els.bulkTagInput.value = '';
+    if (state.detail >= 0 && indexes.includes(state.detail)) renderDetail();
   } catch (error) {
     console.error(error);
   }
@@ -476,9 +613,7 @@ function renderDetail() {
   els.detailLike.classList.toggle('has', image.likes > 0);
   els.detailLike.setAttribute('aria-label', `like ${image.name}, ${image.likes} likes`);
   els.detailLike.setAttribute('aria-pressed', image.likes > 0 ? 'true' : 'false');
-  els.detailLikes.textContent = image.likes;
-  els.detailUnlike.setAttribute('aria-label', `remove like from ${image.name}`);
-  els.detailUnlike.disabled = image.likes === 0;
+  els.detailLikes.textContent = image.likes;  els.detailUnlike.setAttribute('aria-label', `remove like from ${image.name}`);
   renderTags(image);
   preload(state.detail - 1);
   preload(state.detail + 1);
@@ -569,7 +704,7 @@ async function enterFullscreen() {
   state.fsActive = true;
   els.fullscreen.focus();
   try {
-    await els.fullscreen.requestFullscreen();
+    await els.fsImage.requestFullscreen();
   } catch (error) {
     // Without the fullscreen API the modal dialog still fills the screen.
     console.debug('fullscreen unavailable', error);
@@ -667,7 +802,9 @@ function resetGrid() {
   state.images = [];
   state.total = 0;
   state.detail = -1;
+  state.selected.clear();
   clearWindow();
+  syncSelection();
   window.scrollTo(0, 0);
   renderWindow();
   loadChunk();
@@ -687,6 +824,14 @@ els.detailImage.addEventListener('click', enterFullscreen);
 els.detailLike.addEventListener('click', () => like(state.images[state.detail]));
 els.detailUnlike.addEventListener('click', () => unlike(state.images[state.detail]));
 els.tagForm.addEventListener('submit', addTag);
+els.fullscreen.addEventListener('click', exitFullscreen);
+els.selectToggle.addEventListener('click', () => setSelectMode(!state.selectMode));
+els.bulkClear.addEventListener('click', () => {
+  state.selected.clear();
+  syncSelection();
+});
+els.bulkDone.addEventListener('click', () => setSelectMode(false));
+els.bulkTagForm.addEventListener('submit', addBulkTag);
 
 document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && state.fsActive) finishFullscreen();
@@ -700,7 +845,19 @@ els.fullscreen.addEventListener('close', () => {
 
 let lastKey = { key: '', at: 0 };
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.selectMode && event.target === els.bulkTagInput) {
+    event.preventDefault();
+    els.bulkTagInput.blur();
+    setSelectMode(false);
+    return;
+  }
   if (event.target instanceof Element && event.target.matches('input, textarea')) return;
+
+  if (state.selectMode && event.key === 'Escape') {
+    event.preventDefault();
+    setSelectMode(false);
+    return;
+  }
 
   // Typing a filter identifier anywhere jumps into the filter box. A "-"
   // typed right before "#" is kept, so -#tag works too.

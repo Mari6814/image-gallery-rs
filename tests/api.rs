@@ -126,12 +126,13 @@ async fn likes_accumulate_and_tags_round_trip() {
         assert_eq!(json(&body)["likes"], expected);
     }
 
-    // The broken-heart endpoint removes likes, never going below zero.
-    for expected in [2, 1, 0, 0] {
+    // The broken-heart endpoint removes likes and may go negative.
+    for expected in [2, 1, 0, -1] {
         let (status, _, body) = call(&app, "POST", &format!("/api/unlike?id={id}"), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json(&body)["likes"], expected);
     }
+    call(&app, "POST", &format!("/api/like?id={id}"), None).await;
     call(&app, "POST", &format!("/api/like?id={id}"), None).await;
 
     let (_, _, body) = call(&app, "GET", &format!("/api/image?id={id}"), None).await;
@@ -220,6 +221,52 @@ async fn filters_by_tag_location_and_name() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(ids(&body), expected, "filter {query}");
     }
+
+    // #liked / #disliked are implied by the like counter.
+    call(&app, "POST", "/api/like?id=beach.jpg", None).await;
+    let (_, _, body) = call(&app, "GET", "/api/overview?q=%23liked", None).await;
+    assert_eq!(ids(&body), vec!["beach.jpg"]);
+    call(&app, "POST", "/api/unlike?id=beach.jpg", None).await;
+    call(&app, "POST", "/api/unlike?id=beach.jpg", None).await;
+    let (_, _, body) = call(&app, "GET", "/api/overview?q=%23disliked", None).await;
+    assert_eq!(ids(&body), vec!["beach.jpg"]);
+}
+
+#[tokio::test]
+async fn bulk_tags_update_every_selected_image() {
+    let fixture = fixture();
+    let app = fixture.app;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/api/tags/bulk",
+        Some(r#"{"ids":["beach.jpg","nature/lake.png"],"tag":"trip"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["updated"], 2);
+
+    for id in ["beach.jpg", "nature/lake.png"] {
+        let (_, _, body) = call(&app, "GET", &format!("/api/image?id={id}"), None).await;
+        assert_eq!(json(&body)["tags"], serde_json::json!(["trip"]));
+    }
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/tags/bulk",
+        Some(r#"{"ids":["missing.jpg"],"tag":"x"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/tags/bulk",
+        Some(r#"{"ids":[],"tag":"x"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

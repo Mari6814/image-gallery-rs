@@ -23,6 +23,7 @@ pub struct Target<'a> {
     pub name: &'a str,
     pub path: &'a str,
     pub tags: &'a [String],
+    pub likes: i64,
 }
 
 pub fn parse(input: &str) -> Vec<Term> {
@@ -62,6 +63,9 @@ impl Term {
                 .tags
                 .iter()
                 .any(|tag| tag.to_lowercase().contains(needle))
+                // #liked / #disliked are implied by the like counter.
+                || (needle == "liked" && target.likes > 0)
+                || (needle == "disliked" && target.likes < 0)
         };
         let path = || target.path.to_lowercase().contains(needle);
         let name = || target.name.to_lowercase().contains(needle);
@@ -93,8 +97,13 @@ pub fn matches_query(query: &str, target: &Target<'_>) -> bool {
 mod tests {
     use super::*;
 
-    fn target<'a>(name: &'a str, path: &'a str, tags: &'a [String]) -> Target<'a> {
-        Target { name, path, tags }
+    fn target<'a>(name: &'a str, path: &'a str, tags: &'a [String], likes: i64) -> Target<'a> {
+        Target {
+            name,
+            path,
+            tags,
+            likes,
+        }
     }
 
     #[test]
@@ -114,7 +123,7 @@ mod tests {
     #[test]
     fn matches_all_three_fields_by_default() {
         let tags = vec!["water".to_string()];
-        let image = target("lake.jpg", "nature/lake.jpg", &tags);
+        let image = target("lake.jpg", "nature/lake.jpg", &tags, 0);
         assert!(matches_query("lake", &image));
         assert!(matches_query("nature", &image));
         assert!(matches_query("water", &image));
@@ -122,9 +131,23 @@ mod tests {
     }
 
     #[test]
+    fn liked_and_disliked_are_implied_tags() {
+        let tags: Vec<String> = Vec::new();
+        assert!(matches_query("#liked", &target("a.jpg", "a.jpg", &tags, 2)));
+        assert!(!matches_query("#liked", &target("a.jpg", "a.jpg", &tags, 0)));
+        assert!(!matches_query("#liked", &target("a.jpg", "a.jpg", &tags, -1)));
+        assert!(matches_query("#disliked", &target("a.jpg", "a.jpg", &tags, -1)));
+        assert!(!matches_query("#disliked", &target("a.jpg", "a.jpg", &tags, 0)));
+        assert!(matches_query("-#liked", &target("a.jpg", "a.jpg", &tags, -1)));
+        assert!(matches_query("#liked /a", &target("a.jpg", "a.jpg", &tags, 1)));
+        // Bare words do not use the implied tags.
+        assert!(!matches_query("liked", &target("a.jpg", "a.jpg", &tags, 1)));
+    }
+
+    #[test]
     fn respects_field_prefixes_and_negation() {
         let tags = vec!["water".to_string(), "calm".to_string()];
-        let image = target("lake.jpg", "nature/lake.jpg", &tags);
+        let image = target("lake.jpg", "nature/lake.jpg", &tags, 0);
         assert!(matches_query("#water", &image));
         assert!(!matches_query("#city", &image));
         assert!(matches_query("/nature", &image));

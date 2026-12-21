@@ -50,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/like", post(like))
         .route("/api/unlike", post(unlike))
         .route("/api/tags", post(add_tag).delete(remove_tag))
+        .route("/api/tags/bulk", post(add_tags_bulk))
         .route("/img/{*id}", get(serve_image))
         .route("/thumb/{*id}", get(serve_thumb))
         .layer(middleware::from_fn(log_requests))
@@ -74,7 +75,7 @@ struct ImageSummary {
     name: String,
     dir: String,
     path: String,
-    likes: u64,
+    likes: i64,
     tags: Vec<String>,
     src: String,
     thumb: String,
@@ -129,6 +130,7 @@ async fn overview(
                 name: &image.name,
                 path: &image.path,
                 tags: &image.tags,
+                likes: image.likes,
             };
             filter::matches(&terms, &target)
         });
@@ -164,7 +166,7 @@ struct DetailResponse {
     name: String,
     dir: String,
     path: String,
-    likes: u64,
+    likes: i64,
     tags: Vec<String>,
     src: String,
     thumb: String,
@@ -195,7 +197,7 @@ async fn image_detail(
 
 #[derive(Debug, Serialize)]
 struct LikeResponse {
-    likes: u64,
+    likes: i64,
 }
 
 async fn like(
@@ -247,17 +249,54 @@ async fn add_tag(
         .gallery
         .resolve(&query.id)
         .ok_or_else(|| AppError::not_found("image not found"))?;
-    let tag = body.tag.trim();
-    if tag.is_empty() || tag.chars().count() > 32 || tag.chars().any(char::is_control) {
-        return Err(AppError::bad_request(
-            "tags must be 1-32 printable characters",
-        ));
-    }
+    let tag = checked_tag(&body.tag)?;
     let tags = state
         .db
         .add_tag(&query.id, tag)
         .map_err(|err| AppError::internal(err.to_string()))?;
     Ok(Json(TagsResponse { tags }))
+}
+
+#[derive(Debug, Deserialize)]
+struct BulkTagBody {
+    ids: Vec<String>,
+    tag: String,
+}
+
+#[derive(Debug, Serialize)]
+struct BulkTagResponse {
+    updated: usize,
+}
+
+async fn add_tags_bulk(
+    State(state): State<AppState>,
+    Json(body): Json<BulkTagBody>,
+) -> Result<Json<BulkTagResponse>, AppError> {
+    if body.ids.is_empty() {
+        return Err(AppError::bad_request("no images selected"));
+    }
+    let tag = checked_tag(&body.tag)?;
+    for id in &body.ids {
+        state
+            .gallery
+            .resolve(id)
+            .ok_or_else(|| AppError::not_found(format!("image not found: {id}")))?;
+    }
+    let updated = state
+        .db
+        .add_tags(&body.ids, tag)
+        .map_err(|err| AppError::internal(err.to_string()))?;
+    Ok(Json(BulkTagResponse { updated }))
+}
+
+fn checked_tag(tag: &str) -> Result<&str, AppError> {
+    let tag = tag.trim();
+    if tag.is_empty() || tag.chars().count() > 32 || tag.chars().any(char::is_control) {
+        return Err(AppError::bad_request(
+            "tags must be 1-32 printable characters",
+        ));
+    }
+    Ok(tag)
 }
 
 #[derive(Debug, Deserialize)]
