@@ -10,6 +10,9 @@ regardless of directory structure.
 
 ## Run
 
+Just install and launch the `image-gallery` binary to launch a small server
+that serves all images from your PWD via a basic frontend in the browser.
+
 ```sh
 # defaults: workspace = pwd, database = ./gallery.json, http://127.0.0.1:8080
 cargo run --release
