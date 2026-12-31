@@ -1,6 +1,6 @@
 [package]
 name = "image-gallery"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A tiny self-hosted image gallery with likes and tags"
 repository = "https://github.com/Mari6814/image-gallery-rs"
