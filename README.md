@@ -11,19 +11,25 @@ regardless of directory structure.
 
 ## Run
 
-Just install and launch the `image-gallery` binary to launch a small server
-that serves all images from your PWD via a basic frontend in the browser.
+Install the binary from [crates.io](https://crates.io/crates/image-gallery):
+
+```sh
+cargo install image-gallery
+```
+
+Then launch `image-gallery` to start a small server that serves all images from
+your PWD via a basic frontend in the browser.
 
 ```sh
 # defaults: workspace = pwd, database = ./gallery.json, http://127.0.0.1:8080
-cargo run --release
+image-gallery
 
 # point at another folder and database
-cargo run --release -- /tmp/sample-workspace --db /tmp/sample-workspace/gallery.json
+image-gallery /tmp/sample-workspace --db /tmp/sample-workspace/gallery.json
 
 # just a port, or a full address
-cargo run --release -- --addr 8080
-cargo run --release -- --addr 0.0.0.0:9000
+image-gallery --addr 8080
+image-gallery --addr 0.0.0.0:9000
 ```
 
 | Flag | Default | Meaning |
